@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.40.2.10011",
-      "templateHash": "334844677302675039"
+      "templateHash": "10162243426665621940"
     }
   },
   "parameters": {
@@ -171,13 +171,41 @@
       "metadata": {
         "description": "SSH public key for jumpbox admin account. Required only when deployJumpbox is true."
       }
+    },
+    "acrName": {
+      "type": "string",
+      "defaultValue": "[format('acr{0}', uniqueString(subscription().id, resourceGroup().id))]",
+      "metadata": {
+        "description": "Azure Container Registry name. Must be globally unique and 5-50 alphanumeric characters."
+      }
+    },
+    "acrSku": {
+      "type": "string",
+      "defaultValue": "Standard",
+      "allowedValues": [
+        "Basic",
+        "Standard",
+        "Premium"
+      ],
+      "metadata": {
+        "description": "Azure Container Registry SKU tier."
+      }
+    },
+    "pipelinePrincipalObjectIds": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Object IDs (service principals/managed identities) that should get AcrPush for CI/CD pipelines."
+      }
     }
   },
   "variables": {
     "aksSystemSubnetName": "snet-aks-system",
     "aksOutboundSubnetName": "snet-aks-outbound",
     "bastionSubnetName": "AzureBastionSubnet",
-    "jumpboxSubnetName": "snet-jumpbox"
+    "jumpboxSubnetName": "snet-jumpbox",
+    "acrPullRoleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')]",
+    "acrPushRoleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8311e382-0749-4cb8-b61a-304f252e45ec')]"
   },
   "resources": [
     {
@@ -387,7 +415,8 @@
               }
             }
           }
-        ]
+        ],
+        "enableTunneling": true
       },
       "dependsOn": [
         "[resourceId('Microsoft.Network/publicIPAddresses', format('{0}-pip', parameters('bastionName')))]",
@@ -474,6 +503,20 @@
       ]
     },
     {
+      "type": "Microsoft.ContainerRegistry/registries",
+      "apiVersion": "2023-06-01-preview",
+      "name": "[parameters('acrName')]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "[parameters('acrSku')]"
+      },
+      "properties": {
+        "adminUserEnabled": false,
+        "anonymousPullEnabled": false,
+        "publicNetworkAccess": "Enabled"
+      }
+    },
+    {
       "type": "Microsoft.ContainerService/managedClusters",
       "apiVersion": "2025-05-01",
       "name": "[parameters('aksName')]",
@@ -532,6 +575,37 @@
       "dependsOn": [
         "[resourceId('Microsoft.Network/virtualNetworks', parameters('aksVnetName'))]"
       ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName'))]",
+      "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName')), 'acrpull', parameters('aksName'))]",
+      "properties": {
+        "roleDefinitionId": "[variables('acrPullRoleDefinitionId')]",
+        "principalId": "[reference(resourceId('Microsoft.ContainerService/managedClusters', parameters('aksName')), '2025-05-01').identityProfile.kubeletidentity.objectId]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName'))]",
+        "[resourceId('Microsoft.ContainerService/managedClusters', parameters('aksName'))]"
+      ]
+    },
+    {
+      "copy": {
+        "name": "acrPushForPipelines",
+        "count": "[length(parameters('pipelinePrincipalObjectIds'))]"
+      },
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName'))]",
+      "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName')), 'acrpush', parameters('pipelinePrincipalObjectIds')[copyIndex()])]",
+      "properties": {
+        "roleDefinitionId": "[variables('acrPushRoleDefinitionId')]",
+        "principalId": "[parameters('pipelinePrincipalObjectIds')[copyIndex()]]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName'))]"
+      ]
     }
   ],
   "outputs": {
@@ -558,6 +632,14 @@
     "jumpboxPrivateIp": {
       "type": "string",
       "value": "[if(parameters('deployJumpbox'), reference(resourceId('Microsoft.Network/networkInterfaces', format('{0}-nic', parameters('jumpboxVmName'))), '2024-05-01').ipConfigurations[0].properties.privateIPAddress, '')]"
+    },
+    "acrId": {
+      "type": "string",
+      "value": "[resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName'))]"
+    },
+    "acrLoginServer": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.ContainerRegistry/registries', parameters('acrName')), '2023-06-01-preview').loginServer]"
     }
   }
 }

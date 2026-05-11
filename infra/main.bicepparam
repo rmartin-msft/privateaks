@@ -25,6 +25,13 @@ param bastionSubnetPrefix = '10.20.0.0/26'
 param serviceCidr = '10.30.0.0/16'
 param dnsServiceIp = '10.30.0.10'
 
+// Azure Container Registry settings
+param acrName = 'acrprivateaks001'
+param acrSku = 'Standard'
+param pipelinePrincipalObjectIds = [
+	// Add Azure DevOps/GitHub service principal object IDs here for AcrPush
+]
+
 // Jumpbox settings (set deployJumpbox to true and provide your SSH public key to deploy)
 param deployJumpbox = true
 param jumpboxVmName = 'vm-jumpbox-001'

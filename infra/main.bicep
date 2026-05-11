@@ -71,10 +71,26 @@ param jumpboxAdminUsername string = 'azureuser'
 @description('SSH public key for jumpbox admin account. Required only when deployJumpbox is true.')
 param jumpboxSshPublicKey string = ''
 
+@description('Azure Container Registry name. Must be globally unique and 5-50 alphanumeric characters.')
+param acrName string = 'acr${uniqueString(subscription().id, resourceGroup().id)}'
+
+@description('Azure Container Registry SKU tier.')
+@allowed([
+	'Basic'
+	'Standard'
+	'Premium'
+])
+param acrSku string = 'Standard'
+
+@description('Object IDs (service principals/managed identities) that should get AcrPush for CI/CD pipelines.')
+param pipelinePrincipalObjectIds array = []
+
 var aksSystemSubnetName = 'snet-aks-system'
 var aksOutboundSubnetName = 'snet-aks-outbound'
 var bastionSubnetName = 'AzureBastionSubnet'
 var jumpboxSubnetName = 'snet-jumpbox'
+var acrPullRoleDefinitionId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
+var acrPushRoleDefinitionId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8311e382-0749-4cb8-b61a-304f252e45ec')
 
 resource aksNatPublicIp 'Microsoft.Network/publicIPAddresses@2024-05-01' = {
 	name: '${aksName}-nat-pip'
@@ -333,6 +349,19 @@ resource jumpboxVm 'Microsoft.Compute/virtualMachines@2024-07-01' = if (deployJu
 	}
 }
 
+resource acr 'Microsoft.ContainerRegistry/registries@2023-06-01-preview' = {
+	name: acrName
+	location: location
+	sku: {
+		name: acrSku
+	}
+	properties: {
+		adminUserEnabled: false
+		anonymousPullEnabled: false
+		publicNetworkAccess: 'Enabled'
+	}
+}
+
 resource aks 'Microsoft.ContainerService/managedClusters@2025-05-01' = {
 	name: aksName
 	location: location
@@ -389,9 +418,29 @@ resource aks 'Microsoft.ContainerService/managedClusters@2025-05-01' = {
 	}
 }
 
+resource acrPullForAks 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+	name: guid(acr.id, 'acrpull', aks.name)
+	scope: acr
+	properties: {
+		roleDefinitionId: acrPullRoleDefinitionId
+		principalId: aks.properties.identityProfile.kubeletidentity.objectId
+	}
+}
+
+resource acrPushForPipelines 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for principalObjectId in pipelinePrincipalObjectIds: {
+	name: guid(acr.id, 'acrpush', principalObjectId)
+	scope: acr
+	properties: {
+		roleDefinitionId: acrPushRoleDefinitionId
+		principalId: principalObjectId
+	}
+}]
+
 output aksId string = aks.id
 output bastionId string = bastion.id
 output aksVnetId string = aksVnet.id
 output bastionVnetId string = bastionVnet.id
 output jumpboxVmId string = deployJumpbox ? jumpboxVm.id : ''
 output jumpboxPrivateIp string = deployJumpbox ? jumpboxNic!.properties.ipConfigurations[0].properties.privateIPAddress : ''
+output acrId string = acr.id
+output acrLoginServer string = acr.properties.loginServer
